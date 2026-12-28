@@ -71,6 +71,8 @@
         <div class="grid2">
           <div><label class="label" for="newOwner">Responsable</label><input id="newOwner" type="text" list="ownerList" placeholder="Nom" autocomplete="off"></div>
           <div><label class="label" for="newDue">Échéance</label><input id="newDue" type="date"></div>
+          <div><label class="label" for="newArea">Domaine</label><select id="newArea"></select></div>
+          <div><label class="label" for="newSize">Taille</label><select id="newSize"></select></div>
         </div>
         <div class="row"><span></span><button class="btn primary" type="submit">Ajouter une tâche</button></div>
       </form>
@@ -88,6 +90,7 @@
           <button type="button" data-view="seq">Séquence</button>
           <button type="button" data-view="kanban">Kanban</button>
           <button type="button" data-view="table">Tableau</button>
+          <button type="button" data-view="day">Ma journée</button>
         </div>
         <div class="seg seg-2" role="group" aria-label="Colonnes du Kanban" id="kbGroup">
           <button type="button" data-group="status">Par statut</button>
@@ -121,11 +124,18 @@
           <button type="button" data-zoom="week">Semaine</button>
           <button type="button" data-zoom="month">Mois</button>
         </div>
+        <div class="zoomer" role="group" aria-label="Zoom de la vue séquence">
+          <button type="button" id="zOut" aria-label="Dézoomer" title="Dézoomer (-)">−</button>
+          <button type="button" id="zReset" title="Revenir à 100 % (0)"></button>
+          <button type="button" id="zIn" aria-label="Zoomer" title="Zoomer (+)">+</button>
+        </div>
+        <button class="btn" type="button" id="zFit" title="Afficher tout le projet dans la largeur">Tout voir</button>
         <button class="btn" type="button" id="goToday">Aujourd'hui</button>
       </div>
     </div>
     <div class="canvas" id="canvas"><svg id="g" xmlns="http://www.w3.org/2000/svg"></svg></div>
     <div class="kanban" id="kanban" hidden></div>
+    <div class="day" id="dayView" hidden></div>
     <div class="table-view" id="tableView" hidden></div>
     <p class="hint kb-help" id="kbHelp" hidden></p>
   </section>
