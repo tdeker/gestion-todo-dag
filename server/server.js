@@ -66,6 +66,7 @@ function persist() {
 }
 
 const STATUSES = new Set(['todo', 'doing', 'waiting', 'done']);
+const SIZES = new Set(['XS', 'S', 'M', 'L', 'XL']);
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function validate(p) {
@@ -86,6 +87,15 @@ function validate(p) {
     if (t.waitFor != null && (typeof t.waitFor !== 'string' || t.waitFor.length > 200)) return `Motif d'attente invalide (tâche #${t.id}, 200 caractères max).`;
     if (t.description != null && (typeof t.description !== 'string' || t.description.length > 5000)) return `Description invalide ou trop longue (tâche #${t.id}, 5000 caractères max).`;
     if (t.due != null && t.due !== '' && !DATE_RE.test(t.due)) return `Échéance invalide (tâche #${t.id}).`;
+    if (t.size != null && !SIZES.has(t.size)) return `Taille invalide (tâche #${t.id}).`;
+    if (t.area != null && t.area !== 'pro' && t.area !== 'perso') return `Domaine invalide (tâche #${t.id}).`;
+    if (t.doneAt != null && !DATE_RE.test(t.doneAt)) return `Date de fin invalide (tâche #${t.id}).`;
+  }
+  // Vue « Ma journée » : ordre du backlog (0 = ligne de flottaison) et capacité du jour en points
+  if (p.day != null) {
+    const { order, cap } = p.day;
+    if (!Array.isArray(order) || order.length > 4000 || !order.every(Number.isInteger)) return 'Ordre de la journée invalide.';
+    if (!Number.isInteger(cap) || cap < 1 || cap > 60) return 'Capacité du jour invalide.';
   }
   for (const t of p.tasks) for (const d of t.deps) if (!ids.has(d)) return `La tâche #${t.id} dépend d'une tâche inexistante (#${d}).`;
   // Détection de cycle (le graphe doit rester un DAG)

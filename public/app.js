@@ -21,12 +21,13 @@ const isLate = t => t.status !== 'done' && t.due && daysLeft(t.due) < 0;
 const SAMPLE = {
   name: 'Lancement du site vitrine (exemple)',
   seq: 11,
+  day: {order:[3, 4, 0], cap:12},
   tasks: [
     {id:1, title:'Cadrage du besoin', status:'done', deps:[], owner:'Claire', due:inDays(-10), description:'Atelier avec la direction : objectifs du site, cibles, arborescence et budget.'},
     {id:2, title:"Choix de l'hébergeur", status:'done', deps:[1], owner:'Lucas', due:inDays(-5)},
-    {id:3, title:'Maquettes des pages', status:'doing', deps:[1], owner:'Mehdi', due:inDays(2), description:'Accueil, offre, à propos, contact. Version mobile et ordinateur.'},
-    {id:4, title:'Rédaction des contenus', status:'todo', deps:[1], owner:'Sophie', due:inDays(-1), description:'Textes des 4 pages, relus par la communication. Prévoir les mentions légales.'},
-    {id:5, title:'Charte graphique', status:'todo', deps:[3], owner:'Mehdi', due:inDays(6)},
+    {id:3, title:'Maquettes des pages', status:'doing', deps:[1], size:'M', owner:'Mehdi', due:inDays(2), description:'Accueil, offre, à propos, contact. Version mobile et ordinateur.'},
+    {id:4, title:'Rédaction des contenus', status:'todo', deps:[1], size:'S', owner:'Sophie', due:inDays(-1), description:'Textes des 4 pages, relus par la communication. Prévoir les mentions légales.'},
+    {id:5, title:'Charte graphique', status:'todo', deps:[3], size:'L', owner:'Mehdi', due:inDays(6)},
     {id:6, title:'Intégration HTML/CSS', status:'todo', deps:[3,5], owner:'Lucas', due:inDays(5), description:'Gabarits responsive à partir des maquettes validées et de la charte.'},
     {id:7, title:'Configuration du DNS', status:'waiting', waitFor:'Accès au registrar (DSI)', deps:[2], owner:'Lucas', due:inDays(4)},
     {id:8, title:'Intégration des contenus', status:'todo', deps:[4,6], owner:'Sophie', due:inDays(16)},
@@ -110,6 +111,7 @@ function setSync(text, warn){
   if (el){ el.textContent = text; el.style.color = warn ? 'var(--doing)' : ''; }
 }
 function save(){
+  stampDone();
   if (store.mode !== 'server'){ ldb.projects[store.id] = data; lsSet(LKEY, JSON.stringify(ldb)); renderMenu(); return; }
   store.dirty = true;
   setSync('Enregistrement…');
@@ -216,13 +218,13 @@ async function projectGone(){
 }
 // Récupère les modifications des autres utilisateurs (sauf pendant une saisie)
 async function poll(){
-  if (store.mode !== 'server' || store.dirty || store.saving || document.hidden) return;
+  if (store.mode !== 'server' || store.dirty || store.saving || dayDrag || document.hidden) return;
   refreshList();
   if (document.activeElement && document.activeElement.matches('input, select, textarea')) return;
   const id = store.id;
   try {
     const r = await fetch('api/projects/' + id, { cache: 'no-store' });
-    if (store.id !== id || store.dirty) return;
+    if (store.id !== id || store.dirty || dayDrag) return;
     if (r.status === 404) return projectGone();
     if (!r.ok) return;
     const j = await r.json();
@@ -230,6 +232,7 @@ async function poll(){
   } catch(e){}
 }
 function refreshAll(){
+  syncKnownDone();
   if (selected && !byId(selected)) selected = null;
   document.getElementById('projectName').value = data.name || '';
   render();
@@ -284,6 +287,9 @@ const ZOOMS = {
 };
 let zoom = 'day', hideDone = false, query = '', NW = 196, NH = 84, DAY = 30, lastL = null, pendingScroll = 'today';
 const GY = 14, PAD = 24, TOP = 28;
+// Zoom libre : agrandit ou réduit le dessin, en plus de l'échelle de temps
+let scale = 1;
+const MIN_SCALE = .2, MAX_SCALE = 2;
 const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return iso(d); };
 const diffDays = (a, b) => Math.round((parse(b) - parse(a)) / 864e5);
 const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -389,7 +395,7 @@ function drawGraph(){
   const L = lastL = layout(tasks), {xy, w, h} = L;
   const anc = selected ? ancestors(selected) : new Set(), desc = selected ? descendants(selected) : new Set();
   const chain = selected ? new Set([selected, ...anc, ...desc]) : null;
-  svg.setAttribute('width', w); svg.setAttribute('height', h); svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.setAttribute('width', w * scale); svg.setAttribute('height', h * scale); svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
   svg.classList.toggle('focus', !!chain && !query);
   svg.classList.toggle('filter', !!who);
   svg.classList.toggle('searching', !!query);
@@ -455,22 +461,44 @@ function drawGraph(){
 
 /* Défilement de la vue séquence : centrer sur aujourd'hui, sur une date ou sur une tâche */
 function xOfDate(d){ return lastL ? lastL.X(d) - DAY / 2 : 0; }
+function setScale(v, ax, ay){
+  const c = document.getElementById('canvas'), s = Math.min(MAX_SCALE, Math.max(MIN_SCALE, v)), k = s / scale;
+  ax ??= c.clientWidth / 2; ay ??= c.clientHeight / 2;       // point qui reste fixe à l'écran
+  const x = (c.scrollLeft + ax) * k - ax, y = (c.scrollTop + ay) * k - ay;
+  scale = s;
+  if (lastL){
+    const g = document.getElementById('g');
+    g.setAttribute('width', lastL.w * s); g.setAttribute('height', lastL.h * s);
+    c.scrollLeft = x; c.scrollTop = y;
+  }
+  syncScale(); saveUi();
+}
+function syncScale(){
+  document.getElementById('zReset').textContent = Math.round(scale * 100) + ' %';
+  document.getElementById('zOut').disabled = scale <= MIN_SCALE;
+  document.getElementById('zIn').disabled = scale >= MAX_SCALE;
+}
+const stepScale = d => setScale((Math.round(scale * 10) + d) / 10);
+function fitScale(){
+  const c = document.getElementById('canvas');
+  if (lastL && c.clientWidth){ setScale(Math.min(1, Math.floor(c.clientWidth / lastL.w * 1000) / 1000)); c.scrollLeft = c.scrollTop = 0; }
+}
 function dateAtCenter(){
   const c = document.getElementById('canvas');
   if (!lastL) return iso(TODAY);
-  return addDays(lastL.min, Math.floor((c.scrollLeft + c.clientWidth / 2 - PAD) / DAY) - 1);
+  return addDays(lastL.min, Math.floor(((c.scrollLeft + c.clientWidth / 2) / scale - PAD) / DAY) - 1);
 }
 function applyPendingScroll(){
   if (!pendingScroll || !lastL || view !== 'seq') return;
   const c = document.getElementById('canvas');
   if (!c.clientWidth) return;
   const p = pendingScroll; pendingScroll = null;
-  if (p === 'today') c.scrollLeft = Math.max(0, xOfDate(iso(TODAY)) - c.clientWidth / 3);
-  else if (p.date) c.scrollLeft = Math.max(0, xOfDate(p.date) - c.clientWidth / 2);
+  if (p === 'today') c.scrollLeft = Math.max(0, xOfDate(iso(TODAY)) * scale - c.clientWidth / 3);
+  else if (p.date) c.scrollLeft = Math.max(0, xOfDate(p.date) * scale - c.clientWidth / 2);
   else if (p.id && lastL.xy[p.id]){
     const q = lastL.xy[p.id];
-    c.scrollLeft = Math.max(0, q.x + NW / 2 - c.clientWidth / 2);
-    c.scrollTop = Math.max(0, q.y + NH / 2 - c.clientHeight / 2);
+    c.scrollLeft = Math.max(0, (q.x + NW / 2) * scale - c.clientWidth / 2);
+    c.scrollTop = Math.max(0, (q.y + NH / 2) * scale - c.clientHeight / 2);
   }
 }
 
@@ -489,19 +517,22 @@ const SORTS = {
   owner:  t => norm(t.owner || '~'),
   due:    t => t.due || '9999',
   deps:   t => t.deps.length,
-  kids:   t => children(t.id).length
+  kids:   t => children(t.id).length,
+  area:   t => t.area || '~',
+  size:   t => SIZES[t.size] || 99
 };
 const UI_KEY = 'graphe-taches-vue';
 let view = 'seq', group = 'status', dragId = null;
 try {
   const v = JSON.parse(lsGet(UI_KEY) || '{}');
-  if (v.view === 'kanban' || v.view === 'table') view = v.view;
+  if (['kanban', 'table', 'day'].includes(v.view)) view = v.view;
   if (v.tSort && SORTS[v.tSort.key]) tSort = v.tSort;
   if (v.group === 'owner') group = 'owner';
   if (ZOOMS[v.zoom]) zoom = v.zoom;
   hideDone = !!v.hideDone;
+  if (v.scale >= MIN_SCALE && v.scale <= MAX_SCALE) scale = v.scale;
 } catch(e){}
-const saveUi = () => lsSet(UI_KEY, JSON.stringify({ view, group, zoom, hideDone, tSort }));
+const saveUi = () => lsSet(UI_KEY, JSON.stringify({ view, group, zoom, hideDone, tSort, scale }));
 const ORDER = { doing: 0, waiting: 1, ready: 2, blocked: 3, done: 4 };
 const byDueId = (a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.id - b.id;
 const initials = n => n.split(/[\s-]+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('');
@@ -584,15 +615,16 @@ function moveTo(t, key){
   t.status = key === 'doing' ? 'doing' : key === 'done' ? 'done' : key === 'waiting' ? 'waiting' : 'todo';
   return null;
 }
-function drawMain(){ if (view === 'kanban') drawKanban(); else if (view === 'table') drawTable(); else drawGraph(); }
+function drawMain(){ if (view === 'kanban') drawKanban(); else if (view === 'table') drawTable(); else if (view === 'day') drawDay(); else drawGraph(); }
 function syncView(){
-  const k = view === 'kanban', tb = view === 'table';
+  const k = view === 'kanban', tb = view === 'table', dy = view === 'day';
   document.getElementById('canvas').hidden = view !== 'seq';
   document.getElementById('kanban').hidden = !k;
   document.getElementById('tableView').hidden = !tb;
+  document.getElementById('dayView').hidden = !dy;
   document.getElementById('kbHelp').hidden = !k;
   document.getElementById('kbGroup').hidden = !k;
-  document.querySelector('.graph').classList.toggle('is-kanban', k || tb);
+  document.querySelector('.graph').classList.toggle('is-kanban', k || tb || dy);
   document.querySelector('.graph').classList.toggle('is-table', tb);
   document.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === view));
   document.querySelectorAll('[data-group]').forEach(b => b.setAttribute('aria-pressed', b.dataset.group === group));
@@ -613,6 +645,18 @@ document.querySelectorAll('[data-zoom]').forEach(b => b.addEventListener('click'
   pendingScroll = { date: dateAtCenter() };   // garder la même date au centre
   zoom = b.dataset.zoom; saveUi(); render();
 }));
+document.getElementById('zOut').addEventListener('click', () => stepScale(-1));
+document.getElementById('zIn').addEventListener('click', () => stepScale(1));
+document.getElementById('zReset').addEventListener('click', () => setScale(1));
+document.getElementById('zFit').addEventListener('click', fitScale);
+syncScale();
+// Ctrl/Cmd + molette, ou pincement sur un pavé tactile : zoom centré sur le pointeur
+document.getElementById('canvas').addEventListener('wheel', e => {
+  if (!e.ctrlKey && !e.metaKey) return;
+  e.preventDefault();
+  const r = e.currentTarget.getBoundingClientRect(), dy = Math.max(-50, Math.min(50, e.deltaY * (e.deltaMode ? 16 : 1)));
+  setScale(scale * Math.exp(-dy * .004), e.clientX - r.left, e.clientY - r.top);
+}, { passive: false });
 document.getElementById('goToday').addEventListener('click', () => { pendingScroll = 'today'; applyPendingScroll(); });
 document.getElementById('hideDone').addEventListener('change', e => { hideDone = e.target.checked; saveUi(); render(); });
 document.getElementById('kanban').addEventListener('click', e => {
@@ -672,12 +716,212 @@ kbEl.addEventListener('drop', e => {
   selected = t.id; commit();
 });
 
+/* ---------- Vue Ma journée ----------
+   Le backlog dans l'ordre voulu, coupé par une ligne de flottaison : tout ce qui est au-dessus est pour aujourd'hui.
+   data.day = { order: [ids…, 0, …ids], cap } ; 0 représente la ligne, cap la capacité du jour en points.
+   Les jalons n'y figurent pas (ils n'ont pas de durée). */
+const LINE = 0, DEF_CAP = 12, MAX_CAP = 60;
+const SIZES = { XS: 1, S: 2, M: 3, L: 5, XL: 8 };   // taille → points d'effort
+const DEF_SIZE = 'M';                              // sans taille choisie, une tâche compte comme une M
+const AREA = { pro: 'Pro', perso: 'Perso' };
+const pts = n => `${n} pt${n > 1 ? 's' : ''}`;
+const ptsOf = t => SIZES[t.size] || SIZES[DEF_SIZE];
+const sumPts = list => list.reduce((s, t) => s + ptsOf(t), 0);
+const dayCap = () => data.day?.cap || DEF_CAP;
+const sizeOptions = (t, none) => `<option value="">${none}</option>` + Object.keys(SIZES)
+  .map(k => `<option value="${k}" ${t?.size === k ? 'selected' : ''}>${k}</option>`).join('');
+const areaOptions = t => `<option value="">—</option>` + Object.entries(AREA).map(([k, l]) => `<option value="${k}" ${t?.area === k ? 'selected' : ''}>${l}</option>`).join('');
+function setSize(t, v){ if (SIZES[v]) t.size = v; else delete t.size; }
+function setArea(t, v){ if (AREA[v]) t.area = v; else delete t.area; }
+
+// Date de fin : posée quand une tâche passe à « faite », pour compter ce qui a été fait aujourd'hui
+let knownDone = new Set();
+const nowIso = () => iso(new Date());
+const syncKnownDone = () => { knownDone = new Set(T().filter(t => t.status === 'done').map(t => t.id)); };
+function stampDone(){
+  for (const t of T()){
+    if (t.status !== 'done') delete t.doneAt;
+    else if (!knownDone.has(t.id) && !t.doneAt) t.doneAt = nowIso();
+  }
+  syncKnownDone();
+}
+const doneToday = () => T().filter(t => t.status === 'done' && !isMs(t) && t.doneAt === nowIso());
+
+// Ordre courant : tâches non faites, dans l'ordre enregistré ; les nouvelles arrivent en bas
+function dayOrder(){
+  const open = T().filter(t => t.status !== 'done' && !isMs(t)), ids = new Set(open.map(t => t.id));
+  const saved = [...new Set(data.day?.order || [])].filter(id => id === LINE || ids.has(id));
+  if (!saved.includes(LINE)) saved.unshift(LINE);
+  const known = new Set(saved);
+  const rest = open.filter(t => !known.has(t.id)).sort((a, b) => ORDER[state(a)] - ORDER[state(b)] || byDueId(a, b));
+  return saved.concat(rest.map(t => t.id));
+}
+function saveOrder(order){ data.day = { ...data.day, order, cap: dayCap() }; commit(); }
+const aboveLine = order => order.slice(0, order.indexOf(LINE)).map(byId);
+
+// Prérequis non faits qui empêchent une tâche du jour de démarrer à son tour
+function dayIssue(t, order){
+  const line = order.indexOf(LINE), i = order.indexOf(t.id);
+  if (i > line) return '';
+  for (const d of t.deps.map(byId)){
+    if (!d || d.status === 'done') continue;
+    const j = order.indexOf(d.id);
+    if (j < 0) return `Attend le jalon « ${d.title} ».`;
+    if (j > line) return `Bloquée par « ${d.title} », sous la ligne.`;
+    if (j > i) return `À faire après « ${d.title} », placée plus bas.`;
+  }
+  return '';
+}
+// Place chaque prérequis non fait juste avant la tâche du jour qui en dépend
+function pullDeps(){
+  const order = dayOrder(), out = [], seen = new Set();
+  const visit = t => {
+    if (!t || seen.has(t.id) || t.status === 'done') return;
+    seen.add(t.id);
+    t.deps.forEach(d => visit(byId(d)));
+    if (!isMs(t)) out.push(t.id);
+  };
+  aboveLine(order).forEach(visit);
+  saveOrder([...out, LINE, ...order.filter(id => id !== LINE && !out.includes(id))]);
+}
+function fitLine(){
+  const ids = dayOrder().filter(id => id !== LINE);
+  let total = sumPts(doneToday()), n = 0;
+  while (n < ids.length && total + ptsOf(byId(ids[n])) <= dayCap()) total += ptsOf(byId(ids[n++]));
+  ids.splice(n, 0, LINE); saveOrder(ids);
+}
+function shiftItem(id, d){
+  const o = dayOrder(), i = o.indexOf(id), j = i + d;
+  if (i < 0 || j < 0 || j >= o.length) return;
+  o.splice(i, 1); o.splice(j, 0, id); saveOrder(o);
+}
+
+const chev = up => `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="${up ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const GRIP = '<span class="grip" aria-hidden="true"><svg viewBox="0 0 12 20" width="12" height="20"><g fill="currentColor"><circle cx="3" cy="4" r="1.6"/><circle cx="9" cy="4" r="1.6"/><circle cx="3" cy="10" r="1.6"/><circle cx="9" cy="10" r="1.6"/><circle cx="3" cy="16" r="1.6"/><circle cx="9" cy="16" r="1.6"/></g></svg></span>';
+function drow(id, order){
+  if (id === LINE) return `<li class="drow dline" data-id="0" tabindex="0" aria-label="Ligne de flottaison">
+    ${GRIP}<span class="dline-name">Ligne de flottaison</span><span class="dline-sum" id="dlineSum"></span>
+    <button type="button" data-shift="-1" aria-label="Monter la ligne">${chev(true)}</button><button type="button" data-shift="1" aria-label="Descendre la ligne">${chev(false)}</button></li>`;
+  const t = byId(id), s = state(t), di = dueInfo(t), issue = dayIssue(t, order);
+  const cls = ['drow', s, t.id === selected ? 'sel' : '', mine(t) ? '' : 'other', query && matches(t) ? 'match' : ''].join(' ');
+  return `<li class="${cls}" data-id="${id}" tabindex="0" aria-label="${esc(t.title)}">
+    ${GRIP}<button type="button" class="dcheck" data-check="${id}" aria-label="Terminer : ${esc(t.title)}"><i></i></button>
+    <div class="dbody"><span class="dtitle">${esc(t.title)}</span>
+      <div class="dmeta"><span class="dtoday">Aujourd'hui</span>${s === 'ready' ? '' : `<span class="spill ${s}">${lbl(t, s).toLowerCase()}</span>`}${t.area ? `<span>${AREA[t.area]}</span>` : ''}${t.due ? `<span class="kdue ${di.cls}">${esc(di.cls === 'soon' || di.cls === 'late' ? di.txt : fmtDate(t.due))}</span>` : ''}</div>
+      ${issue ? `<span class="dissue">${esc(issue)}</span>` : ''}</div>
+    <select data-size="${id}" aria-label="Taille de : ${esc(t.title)}">${sizeOptions(t, 'Taille ?')}</select></li>`;
+}
+function daySummary(order){
+  const done = doneToday(), todo = aboveLine(order), all = done.concat(todo);
+  const cap = dayCap(), d = sumPts(done), total = sumPts(all), gap = cap - total, base = Math.max(cap, total);
+  const part = k => sumPts(all.filter(t => (t.area || '') === k));
+  const noSize = todo.filter(t => !t.size).length, bad = todo.filter(t => dayIssue(t, order)).length;
+  const msg = !all.length ? 'Remonte des tâches au-dessus de la ligne.' : gap < 0 ? `Ça déborde de ${pts(-gap)}. Remonte la ligne.` : gap ? `Encore ${pts(gap)} de marge.` : 'Journée pleine, pile à ta capacité.';
+  return { total, html: `
+    <h2>Ma journée</h2>
+    <div><strong class="dtotal">${pts(total)}</strong> <span class="muted">sur ${pts(cap)}</span></div>
+    <div class="dbar" aria-hidden="true"><i class="d" style="width:${d / base * 100}%"></i><i class="${gap < 0 ? 'over' : 't'}" style="width:${(total - d) / base * 100}%"></i></div>
+    <p class="dmsg ${gap < 0 ? 'over' : ''}">${msg}</p>
+    <dl><div><dt>Pro</dt><dd>${pts(part('pro'))}</dd></div><div><dt>Perso</dt><dd>${pts(part('perso'))}</dd></div>
+      ${part('') ? `<div><dt>Sans domaine</dt><dd>${pts(part(''))}</dd></div>` : ''}<div><dt>Faites</dt><dd>${done.length} sur ${all.length}</dd></div></dl>
+    ${noSize ? `<p class="hint">${noSize} tâche${noSize > 1 ? 's' : ''} sans taille, comptée${noSize > 1 ? 's' : ''} comme ${DEF_SIZE}.</p>` : ''}
+    ${bad ? `<p class="hint warn">${bad} tâche${bad > 1 ? 's' : ''} du jour ${bad > 1 ? 'attendent' : 'attend'} un prérequis.</p><button type="button" class="btn" data-dact="pull">Remonter les prérequis</button>` : ''}
+    <div class="dcap"><span>Capacité du jour</span><span><button type="button" class="btn" data-cap="-1" aria-label="Réduire la capacité d'un point">−</button><b>${pts(cap)}</b><button type="button" class="btn" data-cap="1" aria-label="Augmenter la capacité d'un point">+</button></span></div>
+    <p class="hint">${Object.entries(SIZES).map(([z, n]) => `${z}\u00a0=\u00a0${n}`).join(' · ')}</p>
+    <button type="button" class="btn" data-dact="fit">Caler la ligne sur ${pts(cap)}</button>` };
+}
+function drawDaySide(order){
+  const s = daySummary(order);
+  document.getElementById('daySide').innerHTML = s.html;
+  const l = document.getElementById('dlineSum'); if (l) l.textContent = pts(s.total);
+}
+const dayEl = document.getElementById('dayView');
+function drawDay(){
+  // Garder le focus à travers le re-dessin (déplacements au clavier)
+  const a = document.activeElement, row = a && dayEl.contains(a) ? a.closest('.drow') : null;
+  const attr = a && ['data-shift', 'data-size', 'data-cap', 'data-dact'].find(k => a.hasAttribute?.(k));
+  const sel = attr && dayEl.contains(a) ? `[${attr}="${a.getAttribute(attr)}"]` : row ? `.drow[data-id="${row.dataset.id}"]` : '';
+  const order = dayOrder(), done = doneToday();
+  dayEl.classList.toggle('filter', !!who); dayEl.classList.toggle('searching', !!query);
+  dayEl.innerHTML = `<div class="dmain"><ul class="dlist" id="dayList">${order.map(id => drow(id, order)).join('')}</ul>
+    ${order.length === 1 ? '<p class="empty">Rien à faire. Profite de la balade.</p>' : ''}
+    ${done.length ? `<h3>Faites aujourd'hui</h3><ul class="dlist">${done.map(t => `<li class="drow done"><button type="button" class="dcheck" data-uncheck="${t.id}" aria-label="Remettre à faire : ${esc(t.title)}">${DONE_ICO}</button><span class="dtitle">${esc(t.title)}</span><span class="muted">${pts(ptsOf(t))}</span></li>`).join('')}</ul>` : ''}</div>
+    <div class="dside" id="daySide" aria-live="polite"></div>`;
+  drawDaySide(order);
+  if (sel) dayEl.querySelector(sel)?.focus({ preventScroll: true });
+}
+let dayDrag = null, dayDragged = false;
+dayEl.addEventListener('click', e => {
+  if (dayDragged){ dayDragged = false; return; }
+  const b = e.target.closest('button');
+  if (b){
+    const ds = b.dataset;
+    if (ds.shift) shiftItem(LINE, +ds.shift);
+    else if (ds.cap){ data.day = { order: dayOrder(), cap: Math.min(MAX_CAP, Math.max(1, dayCap() + +ds.cap)) }; commit(); }
+    else if (ds.dact === 'fit') fitLine();
+    else if (ds.dact === 'pull') pullDeps();
+    else if (ds.check){
+      const t = byId(+ds.check), wait = t.deps.map(byId).filter(d => d && d.status !== 'done');
+      if (wait.length) showToast(`« ${t.title} » attend encore : ${wait.map(d => d.title).join(', ')}.`, false);
+      else { t.status = 'done'; commit(); }
+    }
+    else if (ds.uncheck){ const t = byId(+ds.uncheck); t.status = 'todo'; saveOrder([t.id, ...dayOrder().filter(id => id !== t.id)]); }
+    return;
+  }
+  const r = e.target.closest('.drow[data-id]');
+  if (r && +r.dataset.id && !e.target.closest('select')) select(+r.dataset.id);
+});
+dayEl.addEventListener('change', e => { const id = e.target.dataset.size; if (id){ setSize(byId(+id), e.target.value); commit(); } });
+dayEl.addEventListener('keydown', e => {
+  if (!e.target.matches('.drow[data-id]')) return;
+  const id = +e.target.dataset.id;
+  if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')){ e.preventDefault(); shiftItem(id, e.key === 'ArrowUp' ? -1 : 1); }
+  else if (id && (e.key === 'Enter' || e.key === ' ')){ e.preventDefault(); select(id); }
+});
+// Glisser une tâche ou la ligne. Au doigt, seule la poignée déclenche le glissement (le reste fait défiler la page).
+// On déplace les voisines plutôt que l'élément saisi, pour ne pas interrompre le geste.
+dayEl.addEventListener('pointerdown', e => {
+  dayDragged = false;
+  const row = e.target.closest('#dayList .drow');
+  if (!row || dayDrag || e.button > 0 || e.target.closest('button, select') || (e.pointerType !== 'mouse' && !e.target.closest('.grip'))) return;
+  const list = row.parentElement, y0 = e.clientY, orderOf = () => [...list.children].map(x => +x.dataset.id);
+  const d = dayDrag = { y: y0, on: false };
+  const mid = x => { const r = x.getBoundingClientRect(); return r.top + r.height / 2; };
+  const place = () => {
+    let moved = false, n;
+    while ((n = row.nextElementSibling) && d.y > mid(n)){ list.insertBefore(n, row); moved = true; }
+    while ((n = row.previousElementSibling) && d.y < mid(n)){ list.insertBefore(n, row.nextSibling); moved = true; }
+    if (moved) drawDaySide(orderOf());
+  };
+  const tick = () => {
+    if (dayDrag !== d) return;
+    const v = d.y < 60 ? -12 : d.y > innerHeight - 60 ? 12 : 0;
+    if (v){ scrollBy(0, v); place(); }
+    requestAnimationFrame(tick);
+  };
+  const move = ev => {
+    if (ev.pointerId !== e.pointerId) return;
+    d.y = ev.clientY;
+    if (!d.on){ if (Math.abs(d.y - y0) < 5) return; d.on = true; row.classList.add('dragging'); document.body.classList.add('day-drag'); tick(); }
+    place();
+  };
+  const end = ev => {
+    if (ev.pointerId !== e.pointerId) return;
+    ['pointermove', 'pointerup', 'pointercancel'].forEach(k => removeEventListener(k, k === 'pointermove' ? move : end));
+    document.body.classList.remove('day-drag'); dayDrag = null;
+    if (!d.on) return;
+    dayDragged = true; setTimeout(() => { dayDragged = false; }, 0);   // le clic qui suit le relâchement ne sélectionne pas
+    if (ev.type === 'pointerup' && row.isConnected) saveOrder(orderOf()); else render();
+  };
+  addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+});
+
 /* ---------- Vue Tableau ----------
    Toutes les tâches et tous leurs attributs ; chaque cellule est modifiable (y compris les dépendances).
    Les modifications sont enregistrées à la validation du champ (Entrée, Tab ou clic ailleurs). */
 const COLS = [
   ['id', '#'], ['type', 'Type'], ['title', 'Titre'], [null, 'Description'], ['status', 'Statut'],
-  ['owner', 'Responsable'], ['due', 'Échéance'], ['deps', 'Dépend de'], ['kids', 'Débloque'], [null, '']
+  ['owner', 'Responsable'], ['due', 'Échéance'], ['area', 'Domaine'], ['size', 'Taille'], ['deps', 'Dépend de'], ['kids', 'Débloque'], [null, '']
 ];
 function tableRows(){
   const f = SORTS[tSort.key];
@@ -707,6 +951,8 @@ function trow(t){
     <td class="c-owner"><input type="text" data-f="owner" list="ownerList" value="${esc(t.owner || '')}" placeholder="Non assignée" aria-label="Responsable de la tâche ${t.id}"></td>
     <td class="c-due"><input type="date" data-f="due" value="${esc(t.due || '')}" class="${di.cls}" aria-label="Échéance de la tâche ${t.id}">
       ${t.due && (di.cls === 'late' || di.cls === 'soon') ? `<span class="due-note ${di.cls}">${esc(di.txt.split(' · ').pop())}</span>` : ''}</td>
+    <td class="c-area"><select data-f="area" aria-label="Domaine de la tâche ${t.id}">${areaOptions(t)}</select></td>
+    <td class="c-size"><select data-f="size" aria-label="Taille de la tâche ${t.id}" ${ms ? 'disabled' : ''}>${sizeOptions(t, '—')}</select></td>
     <td class="c-deps"><div class="dep-cell">
       ${t.deps.map(byId).filter(Boolean).map(d => `<span class="tchip ${state(d)}" title="${esc(d.title)}"><span data-goto="${d.id}">#${d.id} ${esc(d.title.length > 18 ? d.title.slice(0, 17) + '…' : d.title)}</span><button type="button" data-undep="${d.id}" aria-label="Retirer la dépendance ${esc(d.title)}">×</button></span>`).join('')}
       <select data-f="adddep" class="adddep" aria-label="Ajouter un prérequis à la tâche ${t.id}" ${opts.length ? '' : 'disabled'}>
@@ -748,6 +994,8 @@ function applyCell(t, f, v){
   if (f === 'owner'){ t.owner = v.trim(); return null; }
   if (f === 'waitFor'){ t.waitFor = v.trim(); return null; }
   if (f === 'due'){ t.due = v; return null; }
+  if (f === 'area'){ setArea(t, v); return null; }
+  if (f === 'size'){ setSize(t, v); return null; }
   if (f === 'type'){
     if (v === 'milestone'){ t.type = 'milestone'; if (t.status === 'doing' || t.status === 'waiting') t.status = 'todo'; } else delete t.type;
     return null;
@@ -916,6 +1164,8 @@ function renderDetail(){
     <div class="grid2">
       <div><label class="label" for="editOwner">Responsable</label><input type="text" id="editOwner" list="ownerList" value="${esc(t.owner || '')}" placeholder="Non assignée" autocomplete="off"></div>
       <div><label class="label" for="editDue">Échéance</label><input type="date" id="editDue" value="${esc(t.due || '')}"></div>
+      <div><label class="label" for="editArea">Domaine</label><select id="editArea">${areaOptions(t)}</select></div>
+      ${isMs(t) ? '' : `<div><label class="label" for="editSize">Taille</label><select id="editSize">${sizeOptions(t, '—')}</select></div>`}
     </div>
     ${isLate(t) ? `<p class="hint" style="color:var(--danger)">${esc(dueInfo(t).txt)}.</p>` : ''}
     ${lateDeps(t).length ? `<p class="hint warn">Échéance antérieure à celle de son prérequis : ${lateDeps(t).map(d => `${esc(d.title)} (${fmtDate(d.due)})`).join(', ')}.</p>` : ''}
@@ -978,6 +1228,8 @@ document.querySelector('aside').addEventListener('change', e => {
   if (e.target.id === 'addDep' && e.target.value){ byId(selected).deps.push(+e.target.value); commit(); }
   if (e.target.id === 'editOwner'){ byId(selected).owner = e.target.value.trim(); commit(); }
   if (e.target.id === 'editDue'){ byId(selected).due = e.target.value; commit(); }
+  if (e.target.id === 'editArea'){ setArea(byId(selected), e.target.value); commit(); }
+  if (e.target.id === 'editSize'){ setSize(byId(selected), e.target.value); commit(); }
   if (e.target.id === 'editWait'){ byId(selected).waitFor = e.target.value.trim(); commit(); }
 });
 document.querySelector('aside').addEventListener('input', e => {
@@ -992,6 +1244,9 @@ document.getElementById('addForm').addEventListener('submit', e => {
   const ownEl = document.getElementById('newOwner'), dueEl = document.getElementById('newDue'), descEl = document.getElementById('newDesc');
   const msEl = document.getElementById('newMs');
   T().push({id, title, status:'todo', deps: selected && byId(selected) ? [selected] : [], owner: ownEl.value.trim(), due: dueEl.value, description: descEl.value.trim(), ...(msEl.checked ? {type:'milestone'} : {})});
+  const nt = byId(id), arEl = document.getElementById('newArea'), szEl = document.getElementById('newSize');
+  setArea(nt, arEl.value); if (!msEl.checked) setSize(nt, szEl.value);
+  szEl.value = '';                                   // le domaine reste choisi pour la saisie suivante
   msEl.checked = false;
   inp.value = ''; dueEl.value = ''; descEl.value = ''; selected = id; commit();
 });
@@ -1069,6 +1324,11 @@ document.addEventListener('keydown', e => {
   }
   if (isTyping(e.target) || e.altKey) return;
   if (e.key === '/' && !e.ctrlKey && !e.metaKey){ e.preventDefault(); qEl.focus(); qEl.select(); return; }
+  if (view === 'seq' && !e.ctrlKey && !e.metaKey){
+    if (e.key === '+' || e.key === '='){ e.preventDefault(); stepScale(1); return; }
+    if (e.key === '-'){ e.preventDefault(); stepScale(-1); return; }
+    if (e.key === '0'){ e.preventDefault(); setScale(1); return; }
+  }
   if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && selected){
     e.preventDefault(); deleteTask(selected); return;
   }
@@ -1154,5 +1414,7 @@ menuEl.addEventListener('keydown', e => {
 
 const nameEl = document.getElementById('projectName');
 nameEl.addEventListener('input', () => { data.name = nameEl.value; save(); });
+document.getElementById('newArea').innerHTML = areaOptions();
+document.getElementById('newSize').innerHTML = sizeOptions(null, '—');
 
 boot();
